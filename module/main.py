@@ -20,7 +20,7 @@ DIRECTORY_PATHS = ["/NAS/TrueNAS_Applications/Transcode/Photoprism", "/NAS/TrueN
 CHECK_INTERVAL = 10      # seconds between size checks
 STABLE_CHECKS = 3        # number of consecutive checks required to consider file stable
 SCAN_INTERVAL = 30       # seconds between directory scans
-WORKER_COUNT = 1         # number of simultaneous ffmpeg processes
+WORKER_COUNT = 2         # number of simultaneous ffmpeg processes
 
 file_queue = Queue()
 seen_files = set()
@@ -117,14 +117,18 @@ def get_video_dimensions(video):
 def npp_scale(width, height, max_w=1280, max_h=720):
     aspect = width / height
 
+    # Already within target size: don't upscale
+    if width <= max_w and height <= max_h:
+        return f"{width - width % 2}:{height - height % 2}"
+
     if aspect > max_w / max_h:
-        new_w = min(max_w, width)
+        new_w = max_w
         new_h = int(new_w / aspect)
     else:
-        new_h = min(max_h, height)
+        new_h = max_h
         new_w = int(new_h * aspect)
 
-    # NVENC prefers even dimensions
+    # Ensure even dimensions for H.264
     new_w -= new_w % 2
     new_h -= new_h % 2
 
@@ -144,30 +148,38 @@ def transcode(video):
             "/usr/local/ffmpeg-nvidia/bin/ffmpeg",
             "-y",
 
-            # GPU decode
-            "-hwaccel", "cuda",
-            "-hwaccel_output_format", "cuda",
             "-i", video,
 
+            "-map", "0:v:0",
+            "-map", "0:a:0?",
+            "-sn",
+            "-dn",
+
             # GPU scaling
-            "-vf", f"scale_npp={scale}",
+            "-vf", f"scale={scale}:flags=lanczos",
 
             # NVIDIA encoder - quality/size balance
             "-c:v", "h264_nvenc",
             "-preset", "slow",
+            "-profile:v", "high",
+            "-level", "4.1",
+            "-pix_fmt", "yuv420p",
             "-rc", "vbr",
-            "-cq", "26",
-
-            # Quality enhancements
+            "-cq", "31",
+            "-b:v", "3M",
+            "-maxrate", "5M",
+            "-bufsize", "10M",
+            "-rc-lookahead", "32",
+            "-bf", "4",
             "-spatial_aq", "1",
             "-aq-strength", "8",
-            "-temporal_aq", "1",
 
-            # Audio
             "-c:a", "aac",
-            "-b:a", "192k",
+            "-b:a", "128k",
             "-ac", "2",
             "-ar", "48000",
+
+            "-movflags", "+faststart",
 
             out
         ])
