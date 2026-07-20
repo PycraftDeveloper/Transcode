@@ -149,25 +149,32 @@ def transcode(video):
             "-hwaccel_output_format", "cuda",
             "-i", video,
 
+            "-map", "0:v:0",
+            "-map", "0:a:0?",
+            "-sn",
+            "-dn",
+
             # GPU scaling
             "-vf", f"scale_npp={scale}",
 
             # NVIDIA encoder - quality/size balance
             "-c:v", "h264_nvenc",
-            "-preset", "slow",
-            "-rc", "vbr",
-            "-cq", "26",
+            "-preset", "medium",
+            "-profile:v", "high",
+            "-level", "4.1",
+            "-crf", "23",
 
             # Quality enhancements
             "-spatial_aq", "1",
             "-aq-strength", "8",
-            "-temporal_aq", "1",
 
             # Audio
             "-c:a", "aac",
-            "-b:a", "192k",
+            "-b:a", "128k",
             "-ac", "2",
             "-ar", "48000",
+
+            "-movflags", "+faststart",
 
             out
         ])
