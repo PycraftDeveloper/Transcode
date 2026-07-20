@@ -6,6 +6,7 @@ import threading
 import subprocess
 import sys
 from queue import Queue
+import json
 
 sys.path.insert(0, "/NAS/TrueNAS_Applications/core")
 
@@ -15,7 +16,6 @@ import photoprism_auto_import
 # Configuration
 EXTENSIONS = (".mp4", ".mkv", ".avi", ".mov", ".flv")
 DIRECTORY_PATHS = ["/NAS/TrueNAS_Applications/Transcode/Photoprism", "/NAS/TrueNAS_Applications/Transcode/ManualUploads"]
-SCALE = "scale='if(gt(a,16/9),min(1280,iw),-2):if(gt(a,16/9),-2,min(720,ih))'"
 
 CHECK_INTERVAL = 10      # seconds between size checks
 STABLE_CHECKS = 3        # number of consecutive checks required to consider file stable
@@ -99,6 +99,36 @@ def build_output_path(video):
         name = f"{name} .mp4"
         return os.path.join(path, name), False
 
+def get_video_dimensions(video):
+    result = subprocess.check_output([
+        "/usr/local/ffmpeg-nvidia/bin/ffprobe",
+        "-v", "quiet",
+        "-select_streams", "v:0",
+        "-show_entries", "stream=width,height",
+        "-of", "json",
+        video
+    ])
+
+    info = json.loads(result)
+    stream = info["streams"][0]
+
+    return stream["width"], stream["height"]
+
+def npp_scale(width, height, max_w=1280, max_h=720):
+    aspect = width / height
+
+    if aspect > max_w / max_h:
+        new_w = min(max_w, width)
+        new_h = int(new_w / aspect)
+    else:
+        new_h = min(max_h, height)
+        new_w = int(new_h * aspect)
+
+    # NVENC prefers even dimensions
+    new_w -= new_w % 2
+    new_h -= new_h % 2
+
+    return f"{new_w}:{new_h}"
 
 def transcode(video):
     out, pprism = build_output_path(video)
@@ -106,21 +136,39 @@ def transcode(video):
     try:
         utility.print(f"Transcoding: {video}")
 
+        source_width, source_height = get_video_dimensions(video)
+
+        scale = npp_scale(source_width, source_height)
+
         subprocess.check_call([
             "/usr/local/ffmpeg-nvidia/bin/ffmpeg",
             "-y",
+
+            # GPU decode
             "-hwaccel", "cuda",
             "-hwaccel_output_format", "cuda",
             "-i", video,
-            "-vf", f"scale_cuda={SCALE}",
-            "-pix_fmt", "yuv420p",
+
+            # GPU scaling
+            "-vf", f"scale_npp={scale}",
+
+            # NVIDIA encoder - quality/size balance
             "-c:v", "h264_nvenc",
-            "-preset", "medium",
-            "-crf", "23",
+            "-preset", "slow",
+            "-rc", "vbr",
+            "-cq", "26",
+
+            # Quality enhancements
+            "-spatial_aq", "1",
+            "-aq-strength", "8",
+            "-temporal_aq", "1",
+
+            # Audio
             "-c:a", "aac",
             "-b:a", "192k",
             "-ac", "2",
             "-ar", "48000",
+
             out
         ])
 
