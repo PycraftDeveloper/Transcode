@@ -149,31 +149,25 @@ def transcode(video):
             "-hwaccel_output_format", "cuda",
             "-i", video,
 
-            # GPU scaling + convert back to CPU memory for encoder compatibility
+            # GPU scaling
             "-vf", f"scale_npp={scale}",
 
-            # NVIDIA HEVC encoder
-            "-c:v", "hevc_nvenc",
+            # NVIDIA encoder - quality/size balance
+            "-c:v", "h264_nvenc",
             "-preset", "slow",
-
-            # Quality / size balance
             "-rc", "vbr",
-            "-cq", "28",
+            "-cq", "26",
 
             # Quality enhancements
             "-spatial_aq", "1",
             "-aq-strength", "8",
-
-            # Jellyfin-friendly HEVC
-            "-profile:v", "main",
+            "-temporal_aq", "1",
 
             # Audio
             "-c:a", "aac",
             "-b:a", "192k",
             "-ac", "2",
             "-ar", "48000",
-
-            "-movflags", "+faststart",
 
             out
         ])
