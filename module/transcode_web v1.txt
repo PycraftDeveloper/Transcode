@@ -1,0 +1,106 @@
+# transcode_web.py
+from fastapi import FastAPI, File, UploadFile
+from fastapi.responses import HTMLResponse, JSONResponse
+import shutil
+import os
+
+TRANSCODE_DIR = "/NAS/TrueNAS_Applications/Transcode/ManualUploads/"
+os.makedirs(TRANSCODE_DIR, exist_ok=True)
+
+app = FastAPI(title="Transcode File Uploader")
+
+@app.get("/", response_class=HTMLResponse)
+async def index():
+    return """
+    <html>
+    <head>
+        <title>Upload Video</title>
+        <style>
+            body { font-family: Arial, sans-serif; padding: 20px; }
+            .file-container { margin-bottom: 10px; }
+            progress { width: 300px; }
+            .success { color: green; }
+            .error { color: red; }
+        </style>
+    </head>
+    <body>
+        <h2>Upload Video(s) for Transcoding</h2>
+        <input id="fileInput" type="file" multiple>
+        <button onclick="uploadFiles()">Upload</button>
+        <div id="uploadStatus"></div>
+
+        <script>
+            function uploadFiles() {
+                const files = document.getElementById('fileInput').files;
+                const statusDiv = document.getElementById('uploadStatus');
+                statusDiv.innerHTML = '';
+
+                for (let i = 0; i < files.length; i++) {
+                    const file = files[i];
+                    const container = document.createElement('div');
+                    container.className = 'file-container';
+                    container.innerHTML = `<strong>${file.name}</strong>: <progress value="0" max="100"></progress> <span class="msg"></span>`;
+                    statusDiv.appendChild(container);
+
+                    const progressBar = container.querySelector('progress');
+                    const msgSpan = container.querySelector('.msg');
+
+                    const formData = new FormData();
+                    formData.append('file', file);
+
+                    const xhr = new XMLHttpRequest();
+                    xhr.open("POST", "/upload");
+
+                    xhr.upload.onprogress = function(e) {
+                        if (e.lengthComputable) {
+                            const percent = (e.loaded / e.total) * 100;
+                            progressBar.value = percent;
+                        }
+                    };
+
+                    xhr.onload = function() {
+                        if (xhr.status === 200) {
+                            const data = JSON.parse(xhr.responseText);
+                            progressBar.value = 100;
+                            if (data.success) {
+                                msgSpan.textContent = "Upload complete!";
+                                msgSpan.className = "msg success";
+                            } else {
+                                msgSpan.textContent = "Failed: " + data.error;
+                                msgSpan.className = "msg error";
+                            }
+                        } else {
+                            msgSpan.textContent = "Server error: " + xhr.status;
+                            msgSpan.className = "msg error";
+                        }
+                    };
+
+                    xhr.onerror = function() {
+                        msgSpan.textContent = "Upload error or cancelled!";
+                        msgSpan.className = "msg error";
+                    };
+
+                    xhr.send(formData);
+                }
+            }
+        </script>
+    </body>
+    </html>
+    """
+
+@app.post("/upload")
+async def upload(file: UploadFile = File(...)):
+    out_path = os.path.join(TRANSCODE_DIR, file.filename)
+
+    try:
+        # Write upload to disk in chunks to allow cleanup on errors
+        with open(out_path, "wb") as buffer:
+            shutil.copyfileobj(file.file, buffer)
+
+        return JSONResponse({"success": True, "filename": file.filename})
+
+    except Exception as e:
+        # Clean up incomplete files
+        if os.path.exists(out_path):
+            os.remove(out_path)
+        return JSONResponse({"success": False, "error": str(e)})

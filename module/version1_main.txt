@@ -1,0 +1,125 @@
+import os
+import time
+import threading
+import subprocess
+import sys
+
+sys.path.insert(0, "/NAS/TrueNAS_Applications/core")
+
+import utility
+import photoprism_auto_import
+
+EXTENSIONS = (".mp4", ".mkv", ".avi", ".mov", ".flv")
+DIRECTORY_PATH = "/NAS/TrueNAS_Applications/Transcode/"
+SCALE = "scale='if(gt(a,16/9),min(1280,iw),-2):if(gt(a,16/9),-2,min(720,ih))'"
+
+videos_to_watch = []
+videos_to_transcode = []
+
+lock = threading.Lock()
+
+def wait_until_stable(filepath, wait_time=10):
+	"""Waits until the file size is stable for `wait_time` seconds or times out after `timeout` seconds."""
+	last_size = -1
+
+	try:
+		while True:
+			current_size = os.path.getsize(filepath)
+			if current_size == last_size:
+				with lock:
+					videos_to_transcode.append(filepath)
+				return
+			last_size = current_size
+			time.sleep(wait_time)
+	except:
+		pass
+
+def list_files_walk(start_path='.'):
+	for root, dirs, files in os.walk(start_path):
+		for file in files:
+			path = os.path.join(root, file)
+			for extension in EXTENSIONS:
+				if file.endswith(extension):
+					if not file.lower().endswith(" .mp4") and path not in videos_to_watch:
+						videos_to_watch.append(path)
+					break
+
+threads = []
+
+while True:
+	pprism_import = False
+
+	for file in videos_to_watch:
+		if not os.path.exists(file):
+			videos_to_watch.remove(file)
+
+	list_files_walk(DIRECTORY_PATH)
+	for video in videos_to_watch:
+		found = False
+		for thread in threads:
+			if thread.name == video:
+				found = True
+				break
+
+		if not found:
+			utility.print("Monitoring: " + video + " for changes.")
+			thread = threading.Thread(wait_until_stable(video))
+			thread.name = video
+			thread.start()
+			threads.append(thread)
+
+	with lock:
+		for video in videos_to_transcode:
+			split_video_path = video.split(os.sep)
+			if "/TrueNAS_Applications/Transcode/Photoprism/" in video:
+				pprism_import = True
+				out = "/NAS/TrueNAS_Applications/Photoprism/imports/"
+				name = str(split_video_path[-1])
+				name = name.replace(".mp4", "")
+				name = name.replace(".mkv", "")
+				name = name.replace(".avi", "")
+				name = name.replace(".mov", "")
+				name = f"{name} .mp4"
+				out += name
+			else:
+				out = ""
+				for index in range(len(split_video_path)):
+					if index == len(split_video_path)-1:
+						name = str(split_video_path[index])
+						name = name.replace(".mp4", "")
+						name = name.replace(".mkv", "")
+						name = name.replace(".avi", "")
+						name = name.replace(".mov", "")
+						name = f"{name} .mp4"
+						out += name
+					else:
+						out += split_video_path[index] + os.sep
+
+			# AMD : ffmpeg -y -i in.mov -c:v h264_amf -quality:v balanced -c:a aac -b:a 192k -ac 2 -ar 48000 out.mp4
+			# AMD : "ffmpeg", "-y", "-i", video, "-c:v", "h264_amf", "-quality:v", "balanced", "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-ar", "48000", out
+
+			# NVIDIA : "ffmpeg", "-y", "-i", video, "-c:v", "h264_nvenc", "-preset", "medium", "-crf", "23", "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-ar", "48000", out
+
+			#utility.print("".join(("ffmpeg", "-y", "-i", video, "-vf", SCALE, "-pix_fmt", "yuv420p", "-c:v", "h264_nvenc", "-preset", "medium", "-crf", "23", "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-ar", "48000", out)))
+
+			try:
+				utility.print(f"Attempting to transcode: {video}")
+				result = subprocess.check_call(["/usr/local/ffmpeg-nvidia/bin/ffmpeg", "-y", "-i", video, "-vf", SCALE, "-pix_fmt", "yuv420p", "-c:v", "h264_nvenc", "-preset", "medium", "-crf", "23", "-c:a", "aac", "-b:a", "192k", "-ac", "2", "-ar", "48000", out])
+				try:
+					os.remove(video)
+				except:
+					pass
+			except subprocess.CalledProcessError as e:
+				utility.print(f"Transcoding failed for {video}: {e}")
+				# Try to delete incomplete output file if exists
+				try:
+					os.remove(out)
+				except Exception:
+					pass
+
+		videos_to_transcode = []
+
+	if pprism_import:
+		photoprism_auto_import.trigger_import()
+
+	time.sleep(60)
